@@ -59,6 +59,7 @@ class PushService {
 
   bool _started = false;
   bool _registered = false;
+  String? _fcmToken;
   String? _pendingRoute;
   String? _languageTopic;
   final List<StreamSubscription<dynamic>> _subs =
@@ -164,6 +165,26 @@ class PushService {
     }
   }
 
+  /// Last known FCM token, fetching one if registration already ran.
+  /// Used by the temporary home debug chip. Null when APNs is not ready.
+  Future<String?> currentFcmToken() async {
+    if (_fcmToken != null && _fcmToken!.isNotEmpty) return _fcmToken;
+    if (!_supported) return null;
+    try {
+      final FirebaseMessaging fm = FirebaseMessaging.instance;
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final String? apns = await fm.getAPNSToken();
+        if (apns == null) return null;
+      }
+      final String? token = await fm.getToken();
+      if (token != null && token.isNotEmpty) _fcmToken = token;
+      return _fcmToken;
+    } catch (e) {
+      debugPrint('[Push] token read failed: $e');
+      return _fcmToken;
+    }
+  }
+
   Future<void> _register({String? languageCode}) async {
     if (_registered) return;
     final FirebaseMessaging fm = FirebaseMessaging.instance;
@@ -197,6 +218,7 @@ class PushService {
       return;
     }
     _registered = true;
+    _fcmToken = token;
     // Copy this from the log to send a test push from Firebase Console →
     // Messaging → "Send test message".
     debugPrint('[Push] FCM token: $token');

@@ -43,11 +43,14 @@ class InterstitialPolicy {
   };
 
   /// Feature screens that show an interstitial on open.
-  /// Home is excluded so cold-start App Open is not stacked.
+  /// The initial home route is not an open (no previous page), so cold-start
+  /// App Open is not stacked with an interstitial. Opening real-time from
+  /// the drawer or a hub is an open and does show one.
   /// Premium / settings / language / theme / about stay ad-free.
   /// Child calculator and converter tools are included so iOS matches
   /// Android: every feature screen, not only the hubs.
   static const Set<String> mainScreens = <String>{
+    Routes.home,
     Routes.multi,
     Routes.charts,
     Routes.assets,

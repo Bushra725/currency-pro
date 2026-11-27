@@ -298,14 +298,15 @@ class AppConfig {
       'ca-app-pub-9297250663056879/5823343673';
 
   // ===================================================================
-  //  TEMPORARY TEST SWITCH  —  set back to false before any store build
+  //  TEST SWITCH  —  both must stay false for a Release / store build
   // ===================================================================
-  // true  → Google demo units (always fill) so we can verify every slot.
-  // false → live production units. This is what ships.
-  // Android store builds stay live. iOS test/TestFlight uses demo units
-  // so App Open, banner and native fill while we verify slots.
+  // true  → Google demo units (always fill) so a debug build can verify slots.
+  // false → live production units. Release, TestFlight, and sideloaded
+  // iPhone installs stay on these. Do not flip iOS back to demo units to
+  // "fix" a missing App Open — a sideloaded live unit can no-fill, and
+  // swapping in a sample unit hides that request.
   static const bool useTestAdUnits = false;
-  static const bool iosUseTestAdUnits = true;
+  static const bool iosUseTestAdUnits = false;
 
   static const String testBannerAdUnitId =
       'ca-app-pub-3940256099942544/6300978111';

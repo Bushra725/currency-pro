@@ -322,6 +322,36 @@ void main() {
       );
     });
 
+    test('Release iOS does not swap App Open onto a sample unit', () {
+      final String cfg = _codeOnly(_read('lib/core/app_config.dart'));
+      expect(
+        cfg.contains('iosUseTestAdUnits = false'),
+        isTrue,
+        reason: 'iosUseTestAdUnits = true sent Google sample units on every '
+            'iOS build, including the Release iPhone install.',
+      );
+      final String ads = _codeOnly(_read('lib/core/ads/ads_service.dart'));
+      expect(
+        ads.contains('if (kReleaseMode) return false;'),
+        isTrue,
+        reason: 'Release must request live units even if the debug switch '
+            'is flipped back on.',
+      );
+      final String ios = _read('ios/Runner/SceneDelegate.swift');
+      expect(
+        ios.contains('isProductionAppStore ? liveUnitId : sampleUnitId'),
+        isFalse,
+        reason: 'A sideloaded Release build has no App Store receipt, so '
+            'this branch requested the sample App Open unit.',
+      );
+      expect(
+        ios.contains('ATT wait timed out, starting SDK'),
+        isFalse,
+        reason: 'Starting Mobile Ads 6s after launch loaded App Open before '
+            'ATT, and GADDelayAppMeasurementInit then never filled it.',
+      );
+    });
+
     test('the sample-unit fallback has not been reintroduced', () {
       final String src = _codeOnly(_read('lib/core/ads/ads_service.dart'));
       for (final String gone in <String>[

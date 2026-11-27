@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../core/ads/home_debug_chip.dart';
 import '../../core/analytics/app_analytics.dart';
 import '../../core/notifications/local_notification_service.dart';
 import '../../core/analytics/screen_tracker.dart';
@@ -215,6 +216,7 @@ class _ConverterPageState extends State<ConverterPage> {
       appBar: RateAppBar(
         title: l10n.realTimeCurrency,
         actions: <Widget>[
+          const HomeDebugChip(),
           IconButton(
             tooltip: l10n.multiCurrency,
             icon: const Icon(Icons.grid_view_rounded, size: 20),

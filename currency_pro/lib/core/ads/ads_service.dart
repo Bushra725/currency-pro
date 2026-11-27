@@ -245,6 +245,7 @@ class AdsService extends ChangeNotifier {
       if (_fullscreenOwner == _slotAppOpen && !_showingFullscreen) {
         debugPrint('[AppOpen] native never presented; releasing slot');
         _releaseFullscreenSlot(_slotAppOpen);
+        _coldStartAppOpenUntil = null;
       }
     });
   }
@@ -586,6 +587,8 @@ class AdsService extends ChangeNotifier {
 
   void _onNativeAppOpenPresented() {
     debugPrint('[AppOpen] native presented');
+    _iosColdStartPresented = true;
+    _coldStartAppOpenUntil = null;
     _showingFullscreen = true;
     _fullscreenPresented = true;
     _fullscreenOwner = _slotAppOpen;
@@ -738,6 +741,9 @@ class AdsService extends ChangeNotifier {
   /// The one switch. There is no automatic fallback to demo units anywhere
   /// else: a no-fill is always answered by retrying the live unit.
   static bool get useTestUnits {
+    // A Release install (Xcode Release, TestFlight, App Store) always
+    // requests the live units. Demo units are a debug-only switch.
+    if (kReleaseMode) return false;
     if (AppConfig.iosUseTestAdUnits &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.iOS) {
@@ -1048,6 +1054,7 @@ class AdsService extends ChangeNotifier {
       await _iosInvoke('pinWindow');
       _holdSlotForNativeAppOpen();
       await _iosInvoke('showAppOpen');
+      _armIosColdStartAppOpenRetries();
       _releaseInlineAdsHold();
       return;
     }
@@ -1061,6 +1068,23 @@ class AdsService extends ChangeNotifier {
       }
     }
     _armColdStartAppOpenRetries();
+  }
+
+  bool _iosColdStartPresented = false;
+
+  /// Live App Open on a just-installed Release build often fills a few
+  /// seconds after the first show request. Ask again until one presents.
+  /// Native ignores the call when an App Open is already on screen.
+  void _armIosColdStartAppOpenRetries() {
+    for (final int sec in <int>[3, 8, 20]) {
+      Future<void>.delayed(Duration(seconds: sec), () {
+        if (_iosColdStartPresented || adsMuted || !appOpenAdsEnabled) return;
+        if (_showingFullscreen && _fullscreenOwner == _slotAppOpen) return;
+        debugPrint('[AppOpen] iOS cold-start retry after ${sec}s');
+        unawaited(_iosInvoke('pinWindow'));
+        unawaited(_iosInvoke('showAppOpen'));
+      });
+    }
   }
 
   void _armColdStartAppOpenRetries() {
@@ -1741,8 +1765,15 @@ class AdsService extends ChangeNotifier {
       debugPrint('[Inter] skipped muted premium=$_premium');
       return;
     }
-    if (_coldStartAppOpenBlockingInterstitial) {
-      debugPrint('[Inter] deferred: cold-start App Open has priority');
+    // Android keeps the short cold-start window so an interstitial does not
+    // steal the first App Open. On iOS that window used to drop every
+    // screen-open interstitial for 25s even when App Open never presented.
+    if (_coldStartAppOpenBlockingInterstitial &&
+        (_android ||
+            _fullscreenOwner == _slotAppOpen ||
+            _appOpenShowLock)) {
+      debugPrint('[Inter] deferred: cold-start App Open is in flight');
+      unawaited(loadInterstitial());
       return;
     }
     if (!interstitialAdsEnabled) {
