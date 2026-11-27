@@ -38,10 +38,21 @@ class _NativeAdCardState extends State<NativeAdCard> {
   static bool get _ios =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
+  AdsService? _ads(BuildContext context, {bool listen = false}) {
+    try {
+      return Provider.of<AdsService>(context, listen: listen);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureLoaded());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _ads(context) == null) return;
+      _ensureLoaded();
+    });
   }
 
   NativeTemplateStyle _mediumStyle(AppPalette p) {
@@ -97,8 +108,11 @@ class _NativeAdCardState extends State<NativeAdCard> {
 
   void _load({bool useIosFactory = true}) {
     if (!mounted || !AdsService.isSupported) return;
-    final AdsService ads = context.read<AdsService>();
-    if (ads.adsMuted || !ads.nativeAdsEnabled || !ads.sdkReady) {
+    final AdsService? ads = _ads(context);
+    if (ads == null ||
+        ads.adsMuted ||
+        !ads.nativeAdsEnabled ||
+        !ads.sdkReady) {
       return;
     }
     if (_loading) return;
@@ -155,7 +169,7 @@ class _NativeAdCardState extends State<NativeAdCard> {
           // the only one this card will ever request. Kept as one extra
           // live retry rather than an immediate give-up.
           _retriedSample = true;
-          context.read<AdsService>().useNativeSampleFallback();
+          _ads(context)?.useNativeSampleFallback();
           _load(useIosFactory: false);
           return;
         }
@@ -188,8 +202,11 @@ class _NativeAdCardState extends State<NativeAdCard> {
 
   @override
   Widget build(BuildContext context) {
-    final AdsService ads = context.watch<AdsService>();
-    if (!AdsService.isSupported || ads.adsMuted || !ads.nativeAdsEnabled) {
+    final AdsService? ads = _ads(context, listen: true);
+    if (ads == null ||
+        !AdsService.isSupported ||
+        ads.adsMuted ||
+        !ads.nativeAdsEnabled) {
       if (!_wasMuted) {
         _wasMuted = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
