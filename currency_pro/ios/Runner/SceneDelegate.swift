@@ -142,23 +142,29 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
 
   private let liveUnitId = "ca-app-pub-9297250663056879/5823343673"
   private let sampleUnitId = "ca-app-pub-3940256099942544/5575463023"
-  /// Dart [AdsService.appOpenAdUnitId] wins so iOS test/live matches Android.
+  private static let samplePublisher = "ca-app-pub-3940256099942544"
+  /// Dart [AdsService.appOpenAdUnitId] when it is a live unit.
   private var configuredUnitId: String?
+  private var loadGeneration = 0
 
-  private var isProductionAppStore: Bool {
-    Bundle.main.appStoreReceiptURL?.lastPathComponent == "receipt"
-  }
-
-  /// Dart unit id when configureAppOpen ran; otherwise the same DEBUG /
-  /// TestFlight sample vs App Store live split as before.
+  /// Release (Xcode Release, TestFlight, sideload, App Store) always requests
+  /// the live unit. A missing App Store receipt used to select Google's
+  /// sample unit, so a Release iPhone never asked for .../5823343673.
+  /// DEBUG may still use the sample unit when Dart asks for it.
   private var unitId: String {
-    if let configuredUnitId, !configuredUnitId.isEmpty {
-      return configuredUnitId
-    }
     #if DEBUG
+      if let configuredUnitId, !configuredUnitId.isEmpty {
+        return configuredUnitId
+      }
       return sampleUnitId
     #else
-      return isProductionAppStore ? liveUnitId : sampleUnitId
+      if let configuredUnitId,
+        !configuredUnitId.isEmpty,
+        !configuredUnitId.hasPrefix(NativeAppOpenAd.samplePublisher)
+      {
+        return configuredUnitId
+      }
+      return liveUnitId
     #endif
   }
 
@@ -185,6 +191,7 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
   // MARK: - Configuration from Dart
 
   func configure(_ args: [String: Any]) {
+    let previous = unitId
     if let v = AdsHost.adsBool(args["enabled"]) { enabled = v }
     if let v = AdsHost.adsBool(args["resumeEnabled"]) { resumeEnabled = v }
     if let v = AdsHost.adsInt(args["cooldownSec"]) { cooldown = TimeInterval(max(0, v)) }
@@ -201,6 +208,13 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
       "[AppOpen] config enabled=%d resume=%d cooldown=%.0f minBackground=%.0f gap=%.0f muted=%d unit=%@",
       enabled ? 1 : 0, resumeEnabled ? 1 : 0, cooldown, minBackground,
       gapAfterFullscreen, muted ? 1 : 0, unitId)
+    if unitId != previous && (ad != nil || loading) {
+      NSLog("[AppOpen] unit changed %@ -> %@; reloading", previous, unitId)
+      loadGeneration += 1
+      loading = false
+      ad = nil
+      isReady = false
+    }
     if enabled && !blocked && ad == nil { load() }
   }
 
@@ -250,15 +264,10 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
   func startIfNeeded() {
     guard !started else { return }
     started = true
+    // GADDelayAppMeasurementInit is true. Full-screen ads do not fill if
+    // MobileAds.start / AppOpenAd.load run before ATT is answered.
     AdsTracking.request { status in
       NSLog("[AppOpen] ATT status %d, starting SDK", status)
-      self.startSdk()
-      if self.ad == nil { self.load() }
-    }
-    // Never block ads forever if the ATT callback is lost.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-      guard let self, !self.sdkStarted else { return }
-      NSLog("[AppOpen] ATT wait timed out, starting SDK")
       self.startSdk()
     }
   }
@@ -274,14 +283,20 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
 
   func load() {
     if blocked || loading || ad != nil || !sdkStarted { return }
+    guard AdsTracking.isResolved else { return }
     loading = true
     isReady = false
+    let generation = loadGeneration
     let id = unitId
     NSLog("[AppOpen] loading %@", id)
     Task { @MainActor [weak self] in
       guard let self else { return }
       do {
         let loaded = try await AppOpenAd.load(with: id, request: Request())
+        guard generation == self.loadGeneration, id == self.unitId else {
+          NSLog("[AppOpen] dropping stale load %@", id)
+          return
+        }
         self.loading = false
         self.retryCount = 0
         loaded.fullScreenContentDelegate = self
@@ -292,6 +307,7 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
         // Only shows if a launch / resume request is still fresh.
         self.tryShow()
       } catch {
+        guard generation == self.loadGeneration else { return }
         self.loading = false
         self.retryCount += 1
         let delay = min(60.0, Double(self.retryCount) * 8.0)
@@ -305,15 +321,24 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
 
   // MARK: - Show
 
+  /// True while an App Open creative is on screen. Interstitials check this
+  /// so a screen-open ad is not presented on top of it.
+  var isPresenting: Bool { showing }
+
   /// Cold start, called from Dart (`showAppOpen`) when splash is gone.
   func enableAndShow() {
+    if showing {
+      NSLog("[AppOpen] skipped: already on screen")
+      return
+    }
     coldStartDone = true
     bypassLaunchGaps = true
     startIfNeeded()
     // Flutter removes the splash overlay on this frame. Presenting now
     // fails because the Flutter view is still transitioning.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-      self?.request(reason: "cold_start", bypassCooldown: true)
+      guard let self, !self.showing else { return }
+      self.request(reason: "cold_start", bypassCooldown: true)
     }
   }
 
@@ -345,7 +370,19 @@ final class NativeAppOpenAd: NSObject, FullScreenContentDelegate {
       NSLog("[AppOpen] request expired before the ad loaded; not showing late")
       return
     }
+    if !AdsTracking.isResolved {
+      NSLog("[AppOpen] waiting for ATT before present")
+      AdsTracking.request { _ in self.tryShow() }
+      return
+    }
     if blocked || showing { return }
+    if NativeInterstitialAd.shared.isPresenting {
+      NSLog("[AppOpen] waiting: an interstitial is up")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        self?.tryShow()
+      }
+      return
+    }
     if fullscreenBusy {
       NSLog("[AppOpen] waiting: another full-screen ad is up")
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -466,7 +503,10 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
 
   var muted = false
   private var enabled = true
-  private var unitId = "ca-app-pub-3940256099942544/4411468910"
+  private let liveUnitId = "ca-app-pub-9297250663056879/3151067978"
+  private let sampleUnitId = "ca-app-pub-3940256099942544/4411468910"
+  private var configuredUnitId: String?
+  private var loadGeneration = 0
   private var ad: InterstitialAd?
   private var loading = false
   private var showing = false
@@ -474,25 +514,51 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
   private var sdkStarted = false
   private var requestedUntil: Date?
   private var retryCount = 0
+  private var didPresent = false
+
+  /// Release stays on the live interstitial. The old default was Google's
+  /// sample unit, so a screen open on a Release iPhone requested a demo ad
+  /// before Dart could send the live id.
+  private var unitId: String {
+    #if DEBUG
+      if let configuredUnitId, !configuredUnitId.isEmpty {
+        return configuredUnitId
+      }
+      return sampleUnitId
+    #else
+      if let configuredUnitId,
+        !configuredUnitId.isEmpty,
+        !configuredUnitId.hasPrefix("ca-app-pub-3940256099942544")
+      {
+        return configuredUnitId
+      }
+      return liveUnitId
+    #endif
+  }
+
+  var isPresenting: Bool { showing }
 
   func configure(_ args: [String: Any]) {
+    let previous = unitId
     if let v = AdsHost.adsBool(args["enabled"]) { enabled = v }
     if let id = args["unitId"] as? String, !id.isEmpty {
-      unitId = id
+      configuredUnitId = id
     }
     NSLog("[Inter] config enabled=%d muted=%d unit=%@", enabled ? 1 : 0, muted ? 1 : 0, unitId)
+    if unitId != previous && (ad != nil || loading) {
+      NSLog("[Inter] unit changed %@ -> %@; reloading", previous, unitId)
+      loadGeneration += 1
+      loading = false
+      ad = nil
+    }
     if enabled && !muted && ad == nil { load() }
   }
 
   func startIfNeeded() {
     guard !started else { return }
     started = true
-    AdsTracking.request { _ in
-      self.startSdk()
-      if self.ad == nil { self.load() }
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-      guard let self, !self.sdkStarted else { return }
+    AdsTracking.request { status in
+      NSLog("[Inter] ATT status %d, starting SDK", status)
       self.startSdk()
     }
   }
@@ -503,6 +569,10 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
   }
 
   func enableAndShow() {
+    if showing {
+      NSLog("[Inter] skipped: already on screen")
+      return
+    }
     startIfNeeded()
     requestedUntil = Date().addingTimeInterval(60)
     tryShow()
@@ -521,12 +591,19 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
 
   func load() {
     if blocked || loading || ad != nil || !sdkStarted { return }
+    guard AdsTracking.isResolved else { return }
     loading = true
-    NSLog("[Inter] loading %@", unitId)
+    let generation = loadGeneration
+    let id = unitId
+    NSLog("[Inter] loading %@", id)
     Task { @MainActor [weak self] in
       guard let self else { return }
       do {
-        let loaded = try await InterstitialAd.load(with: unitId, request: Request())
+        let loaded = try await InterstitialAd.load(with: id, request: Request())
+        guard generation == self.loadGeneration, id == self.unitId else {
+          NSLog("[Inter] dropping stale load %@", id)
+          return
+        }
         self.loading = false
         self.retryCount = 0
         loaded.fullScreenContentDelegate = self
@@ -534,6 +611,7 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
         NSLog("[Inter] loaded")
         self.tryShow()
       } catch {
+        guard generation == self.loadGeneration else { return }
         self.loading = false
         self.retryCount += 1
         let delay = min(60.0, Double(self.retryCount) * 8.0)
@@ -551,7 +629,19 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
       AdsBridge.send("interstitialFailed")
       return
     }
+    if !AdsTracking.isResolved {
+      NSLog("[Inter] waiting for ATT before present")
+      AdsTracking.request { _ in self.tryShow() }
+      return
+    }
     if blocked || showing { return }
+    if NativeAppOpenAd.shared.isPresenting {
+      NSLog("[Inter] waiting: app open is up")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        self?.tryShow()
+      }
+      return
+    }
     AdsHost.pinFlutterWindow()
     guard let ad else {
       load()
@@ -571,12 +661,21 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
       return
     }
     showing = true
+    didPresent = false
     NSLog("[Inter] presenting from %@", String(describing: type(of: presenter)))
     ad.present(from: presenter)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+      guard let self, self.showing, self.ad === ad, !self.didPresent else { return }
+      NSLog("[Inter] no present callback after 5s, retrying")
+      self.showing = false
+      self.ad = nil
+      self.load()
+    }
   }
 
   func adWillPresentFullScreenContent(_ ad: FullScreenPresentingAd) {
     showing = true
+    didPresent = true
     requestedUntil = nil
     NSLog("[Inter] will present")
     AdsBridge.send("interstitialPresented")
@@ -585,6 +684,7 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
   func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
     NSLog("[Inter] dismissed")
     showing = false
+    didPresent = false
     requestedUntil = nil
     self.ad = nil
     AdsBridge.send("interstitialDismissed")
@@ -597,6 +697,7 @@ final class NativeInterstitialAd: NSObject, FullScreenContentDelegate {
   ) {
     NSLog("[Inter] show failed: %@", error.localizedDescription)
     showing = false
+    didPresent = false
     self.ad = nil
     AdsBridge.send("interstitialFailed")
     load()

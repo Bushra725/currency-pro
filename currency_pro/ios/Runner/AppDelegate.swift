@@ -13,6 +13,9 @@ enum AdsTracking {
   private static var status: Int?
   private static var waiters: [(Int) -> Void] = []
 
+  /// True once the ATT prompt has been answered, or the wait gave up.
+  static var isResolved: Bool { status != nil }
+
   static func request(_ completion: @escaping (Int) -> Void) {
     DispatchQueue.main.async {
       if let status {
@@ -23,6 +26,15 @@ enum AdsTracking {
       guard !asked else { return }
       asked = true
       askWhenActive(0)
+      // askWhenActive itself can take ~6s before the prompt is even shown.
+      // Starting Mobile Ads on that same 6s timer loaded full-screen ads
+      // before ATT, and with GADDelayAppMeasurementInit those requests
+      // never filled — App Open looked skipped for the whole session.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
+        guard status == nil else { return }
+        NSLog("[Ads] ATT callback missing after 90s; continuing")
+        finish(-1)
+      }
     }
   }
 
@@ -47,6 +59,7 @@ enum AdsTracking {
   }
 
   private static func finish(_ value: Int) {
+    if status != nil { return }
     status = value
     let callbacks = waiters
     waiters.removeAll()

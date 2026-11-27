@@ -44,10 +44,7 @@ class AdsService extends ChangeNotifier {
   AppOpenAd? _appOpen;
   BannerAd? _banner;
 
-  bool _loadingInterstitial = false;
-  bool _loadingRewarded = false;
   bool _loadingRewardedInterstitial = false;
-  bool _loadingAppOpen = false;
   bool _loadingBanner = false;
   int _lastBannerWidth = 0;
   bool _fullscreenFlag = false;
@@ -245,6 +242,7 @@ class AdsService extends ChangeNotifier {
       if (_fullscreenOwner == _slotAppOpen && !_showingFullscreen) {
         debugPrint('[AppOpen] native never presented; releasing slot');
         _releaseFullscreenSlot(_slotAppOpen);
+        _coldStartAppOpenUntil = null;
       }
     });
   }
@@ -293,12 +291,9 @@ class AdsService extends ChangeNotifier {
       gap: _fullscreenGap,
     );
   }
-  bool _initialized = false;
   Future<void>? _initFuture;
   bool _failed = false;
   bool _enabled = false;
-  int _featureExits = 0;
-  int _screenChangesSinceAd = 0;
   final InterstitialPolicy _interstitialPolicy = InterstitialPolicy();
 
   /// Wait between two interstitial shows. Driven by Remote Config
@@ -318,8 +313,6 @@ class AdsService extends ChangeNotifier {
   int get interstitialShownThisSession => _interstitialPolicy.shownThisSession;
 
   InterstitialPlacement? _offeredPlacement;
-  int _interstitialRetries = 0;
-  int _appOpenRetries = 0;
   DateTime? _lastFullscreenAt;
   DateTime? _lastInterstitialAt;
   DateTime? _lastAppOpenAt;
@@ -388,7 +381,6 @@ class AdsService extends ChangeNotifier {
   /// platform views otherwise composite on top of App Open.
   bool _suppressInlineAds = false;
   bool _holdInlineUntilAppOpenSettled = true;
-  Completer<AppOpenAd?>? _appOpenReady;
   StreamSubscription<AppState>? _appStateSub;
 
   bool _sdkReady = false;
@@ -437,13 +429,8 @@ class AdsService extends ChangeNotifier {
     _appOpen = null;
     _banner?.dispose();
     _banner = null;
-    _loadingInterstitial = false;
-    _loadingRewarded = false;
     _loadingRewardedInterstitial = false;
-    _loadingAppOpen = false;
     _loadingBanner = false;
-    _interstitialRetries = 0;
-    _appOpenRetries = 0;
     _failed = false;
     unawaited(_stopFullscreenPreloaders());
   }
@@ -459,8 +446,6 @@ class AdsService extends ChangeNotifier {
     }
     if (adsMuted || !isSupported) return;
     _enabled = true;
-    _interstitialRetries = 0;
-    _appOpenRetries = 0;
     _failed = false;
     unawaited(_syncPreloaders());
     // No loadBanner() here: the visible banner belongs to BottomAdSlot, which
@@ -586,6 +571,8 @@ class AdsService extends ChangeNotifier {
 
   void _onNativeAppOpenPresented() {
     debugPrint('[AppOpen] native presented');
+    _iosColdStartPresented = true;
+    _coldStartAppOpenUntil = null;
     _showingFullscreen = true;
     _fullscreenPresented = true;
     _fullscreenOwner = _slotAppOpen;
@@ -738,6 +725,9 @@ class AdsService extends ChangeNotifier {
   /// The one switch. There is no automatic fallback to demo units anywhere
   /// else: a no-fill is always answered by retrying the live unit.
   static bool get useTestUnits {
+    // A Release install (Xcode Release, TestFlight, App Store) always
+    // requests the live units. Demo units are a debug-only switch.
+    if (kReleaseMode) return false;
     if (AppConfig.iosUseTestAdUnits &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.iOS) {
@@ -872,7 +862,6 @@ class AdsService extends ChangeNotifier {
   }
 
   Future<void> _doInitialize() async {
-    _initialized = true;
     _bindHostChannel();
     try {
       // GADDelayAppMeasurementInit is true on iOS. AdMob will not fill
@@ -1048,6 +1037,7 @@ class AdsService extends ChangeNotifier {
       await _iosInvoke('pinWindow');
       _holdSlotForNativeAppOpen();
       await _iosInvoke('showAppOpen');
+      _armIosColdStartAppOpenRetries();
       _releaseInlineAdsHold();
       return;
     }
@@ -1061,6 +1051,23 @@ class AdsService extends ChangeNotifier {
       }
     }
     _armColdStartAppOpenRetries();
+  }
+
+  bool _iosColdStartPresented = false;
+
+  /// Live App Open on a just-installed Release build often fills a few
+  /// seconds after the first show request. Ask again until one presents.
+  /// Native ignores the call when an App Open is already on screen.
+  void _armIosColdStartAppOpenRetries() {
+    for (final int sec in <int>[3, 8, 20]) {
+      Future<void>.delayed(Duration(seconds: sec), () {
+        if (_iosColdStartPresented || adsMuted || !appOpenAdsEnabled) return;
+        if (_showingFullscreen && _fullscreenOwner == _slotAppOpen) return;
+        debugPrint('[AppOpen] iOS cold-start retry after ${sec}s');
+        unawaited(_iosInvoke('pinWindow'));
+        unawaited(_iosInvoke('showAppOpen'));
+      });
+    }
   }
 
   void _armColdStartAppOpenRetries() {
@@ -1288,6 +1295,7 @@ class AdsService extends ChangeNotifier {
   /// there was no App Open and no interstitial for the whole session.
   static const int maxLoadRetries = 20;
 
+  // ignore: unused_element
   void _retrySoon(VoidCallback action, int attempt) {
     // Fast while it might be a transient hiccup, then a slow steady cadence
     // so a later fill still gets picked up.
@@ -1741,8 +1749,15 @@ class AdsService extends ChangeNotifier {
       debugPrint('[Inter] skipped muted premium=$_premium');
       return;
     }
-    if (_coldStartAppOpenBlockingInterstitial) {
-      debugPrint('[Inter] deferred: cold-start App Open has priority');
+    // Android keeps the short cold-start window so an interstitial does not
+    // steal the first App Open. On iOS that window used to drop every
+    // screen-open interstitial for 25s even when App Open never presented.
+    if (_coldStartAppOpenBlockingInterstitial &&
+        (_android ||
+            _fullscreenOwner == _slotAppOpen ||
+            _appOpenShowLock)) {
+      debugPrint('[Inter] deferred: cold-start App Open is in flight');
+      unawaited(loadInterstitial());
       return;
     }
     if (!interstitialAdsEnabled) {
@@ -1792,8 +1807,6 @@ class AdsService extends ChangeNotifier {
       return;
     }
     _offeredPlacement = placement;
-    _screenChangesSinceAd = 0;
-    _featureExits++;
     await _showInterstitial();
   }
 
@@ -2205,7 +2218,6 @@ class AdsService extends ChangeNotifier {
           _fullscreenPresented = true;
           debugPrint('[Inter] showed');
           _pendingInterstitialShow = false;
-          _screenChangesSinceAd = 0;
           AppAnalytics.adShownEvent(
             format: 'interstitial',
             placement: _offeredPlacement?.name ?? 'navigation',
@@ -2330,6 +2342,7 @@ class AdsService extends ChangeNotifier {
     await _iosInvoke('enableDebugView');
   }
 
+  // ignore: unused_element
   Future<void> _showRewardedInterstitial() async {
     final RewardedInterstitialAd? ad = _rewardedInterstitial;
     if (ad == null) {
@@ -2356,7 +2369,6 @@ class AdsService extends ChangeNotifier {
       onAdShowedFullScreenContent: (RewardedInterstitialAd ad) {
         presented = true;
         debugPrint('[Inter] rewarded interstitial showed');
-        _screenChangesSinceAd = 0;
         AppAnalytics.adShownEvent(
           format: 'rewarded_interstitial',
           placement: 'navigation',

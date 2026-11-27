@@ -33,17 +33,26 @@ class _NativeAdCardState extends State<NativeAdCard> {
   bool _retriedMedium = false;
   bool _retriedSample = false;
   bool _wasMuted = false;
-  bool _attachedToWidget = false;
-  bool _overlayDropScheduled = false;
   Timer? _retryTimer;
 
   static bool get _ios =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
+  AdsService? _ads(BuildContext context, {bool listen = false}) {
+    try {
+      return Provider.of<AdsService>(context, listen: listen);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureLoaded());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _ads(context) == null) return;
+      _ensureLoaded();
+    });
   }
 
   NativeTemplateStyle _mediumStyle(AppPalette p) {
@@ -80,7 +89,6 @@ class _NativeAdCardState extends State<NativeAdCard> {
     _ad = null;
     _loaded = false;
     _loading = false;
-    _attachedToWidget = false;
   }
 
   void _scheduleRetry() {
@@ -100,8 +108,11 @@ class _NativeAdCardState extends State<NativeAdCard> {
 
   void _load({bool useIosFactory = true}) {
     if (!mounted || !AdsService.isSupported) return;
-    final AdsService ads = context.read<AdsService>();
-    if (ads.adsMuted || !ads.nativeAdsEnabled || !ads.sdkReady) {
+    final AdsService? ads = _ads(context);
+    if (ads == null ||
+        ads.adsMuted ||
+        !ads.nativeAdsEnabled ||
+        !ads.sdkReady) {
       return;
     }
     if (_loading) return;
@@ -110,7 +121,6 @@ class _NativeAdCardState extends State<NativeAdCard> {
     _ad?.dispose();
     _ad = null;
     _loaded = false;
-    _attachedToWidget = false;
     _loading = true;
 
     final AppPalette p = context.palette;
@@ -159,7 +169,7 @@ class _NativeAdCardState extends State<NativeAdCard> {
           // the only one this card will ever request. Kept as one extra
           // live retry rather than an immediate give-up.
           _retriedSample = true;
-          context.read<AdsService>().useNativeSampleFallback();
+          _ads(context)?.useNativeSampleFallback();
           _load(useIosFactory: false);
           return;
         }
@@ -192,8 +202,11 @@ class _NativeAdCardState extends State<NativeAdCard> {
 
   @override
   Widget build(BuildContext context) {
-    final AdsService ads = context.watch<AdsService>();
-    if (!AdsService.isSupported || ads.adsMuted || !ads.nativeAdsEnabled) {
+    final AdsService? ads = _ads(context, listen: true);
+    if (ads == null ||
+        !AdsService.isSupported ||
+        ads.adsMuted ||
+        !ads.nativeAdsEnabled) {
       if (!_wasMuted) {
         _wasMuted = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -224,7 +237,6 @@ class _NativeAdCardState extends State<NativeAdCard> {
       return const SizedBox.shrink();
     }
 
-    _attachedToWidget = true;
     final double height = widget.height ?? AppConfig.nativeAdCardHeight;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),

@@ -326,6 +326,7 @@ class StorePremiumBilling implements PremiumBilling {
     }
     try {
       final ProductDetailsResponseWrapper response =
+          // ignore: invalid_use_of_visible_for_testing_member
           await platform.billingClientManager.runWithClient(
         (BillingClient client) => client.queryProductDetails(
           productList: <ProductWrapper>[

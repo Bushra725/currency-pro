@@ -45,7 +45,7 @@ void main() {
         fromName: Routes.charts,
         toName: Routes.home,
       ),
-      isNull,
+      InterstitialPlacement.openMainScreen,
     );
     expect(
       InterstitialPolicy.placementFor(
@@ -70,7 +70,7 @@ void main() {
     );
     expect(
       InterstitialPolicy.mainScreens.length,
-      22,
+      23,
     );
   });
 
