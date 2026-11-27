@@ -33,8 +33,6 @@ class _NativeAdCardState extends State<NativeAdCard> {
   bool _retriedMedium = false;
   bool _retriedSample = false;
   bool _wasMuted = false;
-  bool _attachedToWidget = false;
-  bool _overlayDropScheduled = false;
   Timer? _retryTimer;
 
   static bool get _ios =>
@@ -80,7 +78,6 @@ class _NativeAdCardState extends State<NativeAdCard> {
     _ad = null;
     _loaded = false;
     _loading = false;
-    _attachedToWidget = false;
   }
 
   void _scheduleRetry() {
@@ -110,7 +107,6 @@ class _NativeAdCardState extends State<NativeAdCard> {
     _ad?.dispose();
     _ad = null;
     _loaded = false;
-    _attachedToWidget = false;
     _loading = true;
 
     final AppPalette p = context.palette;
@@ -224,7 +220,6 @@ class _NativeAdCardState extends State<NativeAdCard> {
       return const SizedBox.shrink();
     }
 
-    _attachedToWidget = true;
     final double height = widget.height ?? AppConfig.nativeAdCardHeight;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),

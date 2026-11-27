@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 import '../../core/ads/native_ad_card.dart';
 import '../../core/analytics/screen_tracker.dart';
